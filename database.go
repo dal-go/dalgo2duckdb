@@ -57,14 +57,14 @@ var _ dal.DB = (*Database)(nil)
 // untrusted SQL to require exactly one SELECT; resource access requires a
 // separate operator-level authorization decision.
 func NewReadOnlyDatabase(dsn string) (*Database, error) {
-	connector, err := duckdb.NewConnector(dsn, func(execer driver.ExecerContext) error {
+	c, err := duckdb.NewConnector(dsn, func(execer driver.ExecerContext) error {
 		_, err := execer.ExecContext(context.Background(), "BEGIN TRANSACTION READ ONLY", nil)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	db := sql.OpenDB(connector)
+	db := sql.OpenDB(readOnlyConnector{c})
 	db.SetMaxOpenConns(1)
 	if err = db.Ping(); err != nil {
 		_ = db.Close()
@@ -88,6 +88,8 @@ func (d *Database) ValidateReadQuery(ctx context.Context, text string) error {
 		case *duckdb.Conn:
 			duck = c
 		case *connection:
+			duck = c.Conn
+		case *readOnlyConnection:
 			duck = c.Conn
 		default:
 			return fmt.Errorf("dalgo2duckdb: unexpected connection type")

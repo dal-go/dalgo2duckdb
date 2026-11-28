@@ -46,3 +46,31 @@ func (t readOnlyTransaction) Rollback() error {
 	_, err := t.conn.ExecContext(context.Background(), "ROLLBACK", nil)
 	return err
 }
+
+// readOnlyConnector wraps a DuckDB connector whose physical connections keep an
+// active READ ONLY transaction. DuckDB aborts the active transaction on parse,
+// bind, or execution errors, so ResetSession rolls back and starts a fresh
+// read-only transaction before the pool reuses a connection.
+type readOnlyConnector struct{ *duckdb.Connector }
+
+func (c readOnlyConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	conn, err := c.Connector.Connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &readOnlyConnection{Conn: conn.(*duckdb.Conn)}, nil
+}
+
+type readOnlyConnection struct{ *duckdb.Conn }
+
+var _ driver.SessionResetter = (*readOnlyConnection)(nil)
+
+func (c *readOnlyConnection) ResetSession(ctx context.Context) error {
+	if _, err := c.Conn.ExecContext(ctx, "ROLLBACK", nil); err != nil {
+		return driver.ErrBadConn
+	}
+	if _, err := c.Conn.ExecContext(ctx, "BEGIN TRANSACTION READ ONLY", nil); err != nil {
+		return driver.ErrBadConn
+	}
+	return nil
+}

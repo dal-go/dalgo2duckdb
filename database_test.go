@@ -95,3 +95,79 @@ func TestReadonlyTransaction(t *testing.T) {
 		t.Fatalf("transaction did not release connection: %v", err)
 	}
 }
+
+func TestReadOnlyDatabaseSessionRecovery(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewReadOnlyDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Catalog error during ValidateReadQuery aborts DuckDB 2.x transactions; next query must recover.
+	if err = db.ValidateReadQuery(ctx, "SELECT * FROM nonexistent_table"); err == nil {
+		t.Fatal("accepted query against nonexistent table")
+	}
+	var one int
+	if err = db.SQLDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("query after catalog error: one=%d err=%v", one, err)
+	}
+
+	// Rejected write aborts the transaction; subsequent read must succeed and writes must remain blocked.
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
+		t.Fatal("read-only connection accepted write")
+	}
+	if err = db.SQLDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+		t.Fatalf("query after rejected write: one=%d err=%v", one, err)
+	}
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
+		t.Fatal("read-only connection accepted write after recovery")
+	}
+
+	// Explicit COMMIT ends the active transaction; ResetSession must replace the connection in READ ONLY mode.
+	if _, err = db.SQLDB().ExecContext(ctx, "COMMIT"); err != nil {
+		t.Fatalf("explicit commit: %v", err)
+	}
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
+		t.Fatal("read-only connection accepted write after explicit COMMIT")
+	}
+
+	// Prepared statements must keep working across session resets.
+	stmt, err := db.SQLDB().PrepareContext(ctx, "SELECT ?")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stmt.Close()
+	for _, want := range []int{7, 8} {
+		var got int
+		if err = stmt.QueryRowContext(ctx, want).Scan(&got); err != nil || got != want {
+			t.Fatalf("prepared stmt want=%d got=%d err=%v", want, got, err)
+		}
+	}
+
+	// File-backed read-only database must also recover after parse errors.
+	filePath := filepath.Join(t.TempDir(), "ro.duckdb")
+	rw, err := NewDatabase(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = rw.SQLDB().ExecContext(ctx, "CREATE TABLE items(id INTEGER); INSERT INTO items VALUES (42)"); err != nil {
+		_ = rw.Close()
+		t.Fatal(err)
+	}
+	if err = rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := NewReadOnlyDatabase(filePath + "?access_mode=read_only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if err = ro.ValidateReadQuery(ctx, "SELECT 1)"); err == nil {
+		t.Fatal("accepted invalid SQL")
+	}
+	var id int
+	if err = ro.SQLDB().QueryRowContext(ctx, "SELECT id FROM items").Scan(&id); err != nil || id != 42 {
+		t.Fatalf("file-backed query after parse error: id=%d err=%v", id, err)
+	}
+}
