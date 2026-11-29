@@ -26,7 +26,11 @@ gets it added. Any other `access_mode`, or a path containing `#`, is an error,
 and the constructor fails unless DuckDB reports the opened database as
 read-only. An empty DSN or `:memory:` opens a private empty database in the
 temporary directory that is deleted on `Close`, because DuckDB cannot open an
-in-memory database read-only, so it needs a writable temporary directory.
+in-memory database read-only, so it needs a writable temporary directory. Its
+catalog is still named `memory`. A bare-path DSN now differs from a read-write
+handle on the same file: while one is open in a process, opening the other
+there fails, and a read-only open fails while another process holds the file
+read-write.
 
 No transaction is held open, so a failed statement never leaves the pooled
 connection unusable, and `sql.Conn.Raw` yields `*duckdb.Conn` for duckdb-go

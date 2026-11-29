@@ -273,6 +273,40 @@ func TestReadOnlyDatabaseDSN(t *testing.T) {
 			t.Errorf("NewReadOnlyDatabase(%q) succeeded, want an error", dsn)
 		}
 	}
+	// The '#' path is refused before DuckDB opens it read-write and creates it.
+	if _, err = os.Stat(filepath.Join(hashDir, "x.duckdb")); !os.IsNotExist(err) {
+		t.Errorf("a path with '#' was opened and created: %v", err)
+	}
+}
+
+func TestRequireReadOnlyDatabase(t *testing.T) {
+	rw, err := NewDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	if err = requireReadOnlyDatabase(rw.SQLDB()); err == nil {
+		t.Error("requireReadOnlyDatabase accepted a read-write database")
+	}
+	ro, err := NewReadOnlyDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	if err = requireReadOnlyDatabase(ro.SQLDB()); err != nil {
+		t.Errorf("requireReadOnlyDatabase rejected a read-only database: %v", err)
+	}
+}
+
+// setTempDir points os.TempDir at dir: TMPDIR on Unix, TMP and TEMP on Windows.
+func setTempDir(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, dir)
+	}
+	if got := os.TempDir(); got != dir {
+		t.Fatalf("os.TempDir() = %q after setting the environment, want %q", got, dir)
+	}
 }
 
 func TestReadOnlyDatabaseInMemoryCleansUp(t *testing.T) {
@@ -287,6 +321,10 @@ func TestReadOnlyDatabaseInMemoryCleansUp(t *testing.T) {
 		}
 		if _, err = os.Stat(path); err != nil {
 			t.Fatalf("session file %q: %v", path, err)
+		}
+		var catalog string
+		if err = db.SQLDB().QueryRow("SELECT current_database()").Scan(&catalog); err != nil || catalog != "memory" {
+			t.Fatalf("current_database() = %q, %v; want memory, as for a real in-memory database", catalog, err)
 		}
 		if err = db.Close(); err != nil {
 			t.Fatal(err)
@@ -392,7 +430,7 @@ func TestReadOnlyDatabaseAttachIsNotBlocked(t *testing.T) {
 
 func TestReadOnlyDatabaseFailurePathsRemoveSessionDir(t *testing.T) {
 	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	setTempDir(t, tmp)
 	for _, dsn := range []string{":memory:?no_such_option=1", "?threads=not-a-number"} {
 		if db, err := NewReadOnlyDatabase(dsn); err == nil {
 			_ = db.Close()
@@ -413,7 +451,7 @@ func TestReadOnlyDatabaseRejectsHashInSessionDir(t *testing.T) {
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("TMPDIR", tmp)
+	setTempDir(t, tmp)
 	if db, err := NewReadOnlyDatabase(""); err == nil {
 		_ = db.Close()
 		t.Fatal("NewReadOnlyDatabase opened a session file under a path with '#'")

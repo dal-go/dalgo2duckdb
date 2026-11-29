@@ -171,7 +171,9 @@ func newEmptyDatabaseFile() (string, func() error, error) {
 		return "", nil, fmt.Errorf("dalgo2duckdb: create read-only session directory: %w", err)
 	}
 	cleanup := func() error { return os.RemoveAll(dir) }
-	path := filepath.Join(dir, "empty.duckdb")
+	// DuckDB names the catalog after the file, so "memory" keeps the
+	// catalog name of a real in-memory database.
+	path := filepath.Join(dir, "memory.duckdb")
 	c, err := duckdb.NewConnector(path, nil)
 	if err == nil {
 		err = c.Close()
