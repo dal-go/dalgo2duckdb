@@ -27,7 +27,8 @@ and the constructor fails unless DuckDB reports the opened database as
 read-only. An empty DSN or `:memory:` opens a private empty database in the
 temporary directory that is deleted on `Close`, because DuckDB cannot open an
 in-memory database read-only, so it needs a writable temporary directory. Its
-catalog is still named `memory`. A bare-path DSN now differs from a read-write
+catalog is still named `memory`. The file is removed only by `Close`: a process
+killed before `Close` leaves a `dalgo2duckdb-readonly-*` directory behind. A bare-path DSN now differs from a read-write
 handle on the same file: while one is open in a process, opening the other
 there fails, and a read-only open fails while another process holds the file
 read-write.

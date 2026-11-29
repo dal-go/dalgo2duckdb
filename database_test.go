@@ -464,3 +464,31 @@ func TestReadOnlyDatabaseRejectsHashInSessionDir(t *testing.T) {
 		t.Errorf("rejected open left %d entries behind", len(entries))
 	}
 }
+
+// ValidateReadQuery must execute nothing. A read-only database would refuse
+// the leading writes anyway, so check on a writable one, where they would land.
+func TestValidateReadQueryExecutesNothing(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	attached := filepath.Join(t.TempDir(), "attached.duckdb")
+	for _, text := range []string{
+		"CREATE TABLE forbidden(id INTEGER); SELECT 1",
+		"COMMIT; CREATE TABLE forbidden(id INTEGER); SELECT 1",
+		"ATTACH '" + attached + "' AS other; CREATE TABLE other.t(i INTEGER); SELECT 1",
+	} {
+		if err = db.ValidateReadQuery(ctx, text); err == nil {
+			t.Errorf("accepted %q", text)
+		}
+	}
+	var count int
+	if err = db.SQLDB().QueryRowContext(ctx, "SELECT count(*) FROM information_schema.tables WHERE table_name='forbidden'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("validation executed a statement: count=%d err=%v", count, err)
+	}
+	if _, err = os.Stat(attached); !os.IsNotExist(err) {
+		t.Fatalf("validation executed ATTACH: %v", err)
+	}
+}
