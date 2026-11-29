@@ -21,20 +21,26 @@ This adapter currently provides DALgo's SQL query/transaction surface;
 DuckDB-specific schema introspection and DDL interfaces are not implemented.
 
 `NewReadOnlyDatabase` opens the database with DuckDB's `access_mode=read_only`,
-so DuckDB rejects writes to the database and `ATTACH` of other files. A file DSN
-without `access_mode` gets it added; any other `access_mode` is an error. An
-empty DSN or `:memory:` opens a private empty database that is deleted on
-`Close`, because DuckDB cannot open an in-memory database read-only. No
-transaction is held open, so a failed statement never leaves the pooled
+so DuckDB rejects writes to that database. A file DSN without `access_mode`
+gets it added. Any other `access_mode`, or a path containing `#`, is an error,
+and the constructor fails unless DuckDB reports the opened database as
+read-only. An empty DSN or `:memory:` opens a private empty database in the
+temporary directory that is deleted on `Close`, because DuckDB cannot open an
+in-memory database read-only, so it needs a writable temporary directory.
+
+No transaction is held open, so a failed statement never leaves the pooled
 connection unusable, and `sql.Conn.Raw` yields `*duckdb.Conn` for duckdb-go
 helpers such as `RegisterScalarUDF`. The pool holds one connection, so `TEMP`
-objects persist across calls.
+objects persist across calls. `RunReadonlyTransaction` is not supported on a
+read-only database, because duckdb-go rejects read-only transaction options.
 
 It does not classify statements automatically: callers accepting SQL text must
-call `ValidateReadQuery` before execution to require one SELECT. SELECT queries
-can read external files and URLs, and `COPY ... TO` can still write files, so
-read-only database access is not a filesystem or network sandbox. Authorize
-external resource access separately before accepting user queries.
+call `ValidateReadQuery` before execution to require one SELECT. Read-only
+access protects only this database. SELECT queries can read external files and
+URLs, `COPY ... TO` can write files, and `ATTACH` can open another database
+file read-write and write to it. So read-only database access is not a
+filesystem or network sandbox. Authorize external resource access separately
+before accepting user queries.
 
 ## DuckDB 2
 

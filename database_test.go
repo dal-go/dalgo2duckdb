@@ -253,13 +253,21 @@ func TestReadOnlyDatabaseDSN(t *testing.T) {
 			if _, err = ro.SQLDB().ExecContext(ctx, "INSERT INTO items VALUES (7)"); err == nil {
 				t.Fatal("read-only file accepted a write")
 			}
-			attached := filepath.Join(t.TempDir(), "attached.duckdb")
-			if _, err = ro.SQLDB().ExecContext(ctx, "ATTACH '"+attached+"' AS other"); err == nil {
-				t.Fatal("read-only database attached a writable file")
-			}
 		})
 	}
-	for _, dsn := range []string{filePath + "?access_mode=read_write", filePath + "?access_mode=automatic", "?access_mode=read_write", filePath + "?%zz"} {
+	hashDir := filepath.Join(t.TempDir(), "a#b")
+	if err = os.Mkdir(hashDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, dsn := range []string{
+		filePath + "?access_mode=read_write",
+		filePath + "?access_mode=automatic",
+		filePath + "?ACCESS_MODE=read_write",
+		filePath + "?Access_Mode=read_only&access_mode=read_write",
+		"?access_mode=read_write",
+		filePath + "?%zz",
+		filepath.Join(hashDir, "x.duckdb"),
+	} {
 		if ro, err := NewReadOnlyDatabase(dsn); err == nil {
 			_ = ro.Close()
 			t.Errorf("NewReadOnlyDatabase(%q) succeeded, want an error", dsn)
@@ -354,5 +362,67 @@ func TestReadOnlyDatabaseOpenFailures(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "missing.duckdb")); !os.IsNotExist(err) {
 		t.Errorf("read-only open created the missing file: %v", err)
+	}
+}
+
+// ATTACH is not blocked: it can open another file read-write. Untrusted SQL
+// must go through ValidateReadQuery, which accepts a single SELECT only.
+func TestReadOnlyDatabaseAttachIsNotBlocked(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewReadOnlyDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	attached := filepath.Join(t.TempDir(), "attached.duckdb")
+	attach := "ATTACH '" + attached + "' AS other (READ_WRITE)"
+	if err = db.ValidateReadQuery(ctx, attach); err == nil {
+		t.Fatal("ValidateReadQuery accepted ATTACH")
+	}
+	if _, err = db.SQLDB().ExecContext(ctx, attach); err != nil {
+		t.Fatalf("ATTACH through SQLDB: %v (if DuckDB now blocks it, update the docs)", err)
+	}
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE other.t(i INTEGER)"); err != nil {
+		t.Fatalf("write to the attached database: %v (if DuckDB now blocks it, update the docs)", err)
+	}
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE t(i INTEGER)"); err == nil {
+		t.Fatal("the read-only database itself accepted a write")
+	}
+}
+
+func TestReadOnlyDatabaseFailurePathsRemoveSessionDir(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	for _, dsn := range []string{":memory:?no_such_option=1", "?threads=not-a-number"} {
+		if db, err := NewReadOnlyDatabase(dsn); err == nil {
+			_ = db.Close()
+			t.Errorf("NewReadOnlyDatabase(%q) succeeded, want an error", dsn)
+		}
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		t.Errorf("failed open left %q in the temporary directory", e.Name())
+	}
+}
+
+func TestReadOnlyDatabaseRejectsHashInSessionDir(t *testing.T) {
+	tmp := filepath.Join(t.TempDir(), "a#b")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	if db, err := NewReadOnlyDatabase(""); err == nil {
+		_ = db.Close()
+		t.Fatal("NewReadOnlyDatabase opened a session file under a path with '#'")
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("rejected open left %d entries behind", len(entries))
 	}
 }

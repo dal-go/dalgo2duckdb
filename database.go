@@ -62,17 +62,24 @@ func (d *Database) Adapter() dal.Adapter { return dal.NewAdapter("dalgo2duckdb",
 var _ dal.DB = (*Database)(nil)
 
 // NewReadOnlyDatabase opens a DuckDB database with access_mode=read_only, so
-// DuckDB itself rejects writes to the database and ATTACH of other files.
-// A file DSN gets access_mode=read_only added when it has none; any other
-// access_mode is an error. An empty DSN, or ":memory:", opens a private empty
-// database that is read-only from the start and is deleted on Close: DuckDB
-// cannot open an in-memory database read-only. The pool holds one connection,
-// so TEMP objects persist across calls. No transaction is held open, so a
-// failed statement never leaves the connection unusable, and sql.Conn.Raw
-// yields *duckdb.Conn for duckdb-go helpers such as RegisterScalarUDF.
+// DuckDB itself rejects writes to that database. A file DSN gets
+// access_mode=read_only added when it has none. Any other access_mode, or a
+// path containing '#', is an error, and the constructor fails unless DuckDB
+// reports the opened database as read-only.
 //
-// Read-only access prevents database writes, but statements can still read
-// external files and URLs, and COPY ... TO can still write files. This
+// An empty DSN, or ":memory:", opens a private empty database in os.TempDir
+// that is deleted on Close: DuckDB cannot open an in-memory database
+// read-only, so this needs a writable temporary directory.
+//
+// The pool holds one connection, so TEMP objects persist across calls. No
+// transaction is held open, so a failed statement never leaves the connection
+// unusable, and sql.Conn.Raw yields *duckdb.Conn for duckdb-go helpers such as
+// RegisterScalarUDF. RunReadonlyTransaction is not supported on this
+// database: duckdb-go rejects read-only transaction options.
+//
+// Read-only access prevents writes to this database only. Statements can
+// still read external files and URLs, COPY ... TO can still write files, and
+// ATTACH can open another database file read-write and write to it. This
 // constructor does not restrict statements sent through the embedded dal.DB
 // or SQLDB. Call ValidateReadQuery before executing untrusted SQL to require
 // exactly one SELECT; resource access requires a separate operator-level
@@ -82,10 +89,8 @@ func NewReadOnlyDatabase(dsn string) (*Database, error) {
 	if err != nil {
 		return nil, err
 	}
-	if mode := params.Get("access_mode"); mode == "" {
-		params.Set("access_mode", "read_only")
-	} else if !strings.EqualFold(mode, "read_only") {
-		return nil, fmt.Errorf("dalgo2duckdb: read-only database requires access_mode=read_only, got %q", mode)
+	if err = requireReadOnlyAccessMode(params); err != nil {
+		return nil, err
 	}
 	var cleanup func() error
 	if path == "" || path == ":memory:" {
@@ -99,17 +104,53 @@ func NewReadOnlyDatabase(dsn string) (*Database, error) {
 		}
 		return nil, err
 	}
+	if strings.Contains(path, "#") {
+		// duckdb-go parses the DSN as a URL: a '#' starts a fragment and drops
+		// the query, and with it access_mode=read_only.
+		return fail(fmt.Errorf("dalgo2duckdb: read-only database path must not contain '#'"))
+	}
 	c, err := duckdb.NewConnector(path+"?"+params.Encode(), nil)
 	if err != nil {
 		return fail(err)
 	}
 	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(1)
-	if err = db.Ping(); err != nil {
+	if err = requireReadOnlyDatabase(db); err != nil {
 		_ = db.Close()
 		return fail(err)
 	}
 	return &Database{DB: dalgo2sql.NewDatabase(db, dal.NewSchema(nil, nil), dalgo2sql.DbOptions{}), sqlDB: db, cleanup: cleanup}, nil
+}
+
+// requireReadOnlyAccessMode sets access_mode=read_only, accepting an existing
+// access_mode key in any letter case only when every value is read_only.
+func requireReadOnlyAccessMode(params url.Values) error {
+	for key, values := range params {
+		if !strings.EqualFold(key, "access_mode") {
+			continue
+		}
+		for _, value := range values {
+			if !strings.EqualFold(value, "read_only") {
+				return fmt.Errorf("dalgo2duckdb: read-only database requires access_mode=read_only, got %q", value)
+			}
+		}
+		delete(params, key)
+	}
+	params.Set("access_mode", "read_only")
+	return nil
+}
+
+// requireReadOnlyDatabase connects and fails closed unless DuckDB reports the
+// database as read-only, whatever the DSN parsing did with access_mode.
+func requireReadOnlyDatabase(db *sql.DB) error {
+	var readOnly bool
+	if err := db.QueryRow("SELECT readonly FROM duckdb_databases() WHERE database_name = current_database()").Scan(&readOnly); err != nil {
+		return err
+	}
+	if !readOnly {
+		return fmt.Errorf("dalgo2duckdb: database did not open read-only")
+	}
+	return nil
 }
 
 // splitDSN separates a DuckDB DSN into its path and its query parameters.
