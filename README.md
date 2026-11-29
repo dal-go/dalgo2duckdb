@@ -20,9 +20,28 @@ no preview flag or extension installation is required.
 This adapter currently provides DALgo's SQL query/transaction surface;
 DuckDB-specific schema introspection and DDL interfaces are not implemented.
 
-`NewReadOnlyDatabase` initializes a read-only SQL transaction on each physical
-connection. It does not classify statements automatically: callers accepting
-SQL text must call `ValidateReadQuery` before execution to require one SELECT.
-SELECT queries can read external files and URLs, so read-only database access
-is not a filesystem or network sandbox. Authorize external resource access
-separately before accepting user queries.
+`NewReadOnlyDatabase` opens the database with DuckDB's `access_mode=read_only`,
+so DuckDB rejects writes to the database and `ATTACH` of other files. A file DSN
+without `access_mode` gets it added; any other `access_mode` is an error. An
+empty DSN or `:memory:` opens a private empty database that is deleted on
+`Close`, because DuckDB cannot open an in-memory database read-only. No
+transaction is held open, so a failed statement never leaves the pooled
+connection unusable, and `sql.Conn.Raw` yields `*duckdb.Conn` for duckdb-go
+helpers such as `RegisterScalarUDF`. The pool holds one connection, so `TEMP`
+objects persist across calls.
+
+It does not classify statements automatically: callers accepting SQL text must
+call `ValidateReadQuery` before execution to require one SELECT. SELECT queries
+can read external files and URLs, and `COPY ... TO` can still write files, so
+read-only database access is not a filesystem or network sandbox. Authorize
+external resource access separately before accepting user queries.
+
+## DuckDB 2
+
+This module uses DuckDB 2 (duckdb-go v2.20001+). DuckDB 2 opens files written
+by DuckDB 1.x (see `TestOpensFileWrittenByDuckDB1`). A file that DuckDB 2 has
+written to may not open in DuckDB 1.x any more, so after upgrading, keep every
+reader of a shared file on DuckDB 2. DuckDB 2 also aborts an explicit
+transaction on any failed statement: after an error inside
+`RunReadwriteTransaction` or `RunReadonlyTransaction`, return the error rather
+than continuing in the same transaction.

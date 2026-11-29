@@ -1,12 +1,18 @@
 package dalgo2duckdb
 
 import (
+	"compress/gzip"
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"github.com/dal-go/dalgo/dal"
+	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/dal-go/dalgo/dal"
+	"github.com/duckdb/duckdb-go/v2"
 )
 
 func TestDatabaseTextQuery(t *testing.T) {
@@ -103,36 +109,49 @@ func TestReadOnlyDatabaseSessionRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	selectOne := func(label string) {
+		t.Helper()
+		var one int
+		if err := db.SQLDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
+			t.Fatalf("query %s: one=%d err=%v", label, one, err)
+		}
+	}
+	rejectsWrite := func(label string) {
+		t.Helper()
+		if _, err := db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
+			t.Fatalf("read-only database accepted a write %s", label)
+		}
+	}
 
-	// Catalog error during ValidateReadQuery aborts DuckDB 2.x transactions; next query must recover.
+	// DuckDB 2.x aborts an explicit transaction on any error. No transaction
+	// is held open, so a failed statement must not break the connection.
 	if err = db.ValidateReadQuery(ctx, "SELECT * FROM nonexistent_table"); err == nil {
 		t.Fatal("accepted query against nonexistent table")
 	}
-	var one int
-	if err = db.SQLDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
-		t.Fatalf("query after catalog error: one=%d err=%v", one, err)
+	selectOne("after catalog error")
+	if _, err = db.SQLDB().ExecContext(ctx, "SELEC 1"); err == nil {
+		t.Fatal("accepted invalid SQL")
 	}
+	selectOne("after parse error")
+	rejectsWrite("")
+	selectOne("after rejected write")
+	rejectsWrite("after recovery")
 
-	// Rejected write aborts the transaction; subsequent read must succeed and writes must remain blocked.
-	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
-		t.Fatal("read-only connection accepted write")
+	// Ending or starting a transaction must not make the database writable.
+	if _, err = db.SQLDB().ExecContext(ctx, "COMMIT"); err == nil {
+		t.Fatal("COMMIT succeeded with no active transaction")
 	}
-	if err = db.SQLDB().QueryRowContext(ctx, "SELECT 1").Scan(&one); err != nil || one != 1 {
-		t.Fatalf("query after rejected write: one=%d err=%v", one, err)
+	rejectsWrite("after explicit COMMIT")
+	if _, err = db.SQLDB().ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
-		t.Fatal("read-only connection accepted write after recovery")
+	rejectsWrite("inside an explicit read-write transaction")
+	if _, err = db.SQLDB().ExecContext(ctx, "ROLLBACK"); err != nil {
+		t.Fatal(err)
 	}
+	selectOne("after ROLLBACK")
 
-	// Explicit COMMIT ends the active transaction; ResetSession must replace the connection in READ ONLY mode.
-	if _, err = db.SQLDB().ExecContext(ctx, "COMMIT"); err != nil {
-		t.Fatalf("explicit commit: %v", err)
-	}
-	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TABLE forbidden(id INTEGER)"); err == nil {
-		t.Fatal("read-only connection accepted write after explicit COMMIT")
-	}
-
-	// Prepared statements must keep working across session resets.
+	// Prepared statements keep working across calls.
 	stmt, err := db.SQLDB().PrepareContext(ctx, "SELECT ?")
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +164,69 @@ func TestReadOnlyDatabaseSessionRecovery(t *testing.T) {
 		}
 	}
 
-	// File-backed read-only database must also recover after parse errors.
+	// TEMP objects persist across calls: the pool holds one connection.
+	if _, err = db.SQLDB().ExecContext(ctx, "CREATE TEMP TABLE scratch AS SELECT 5 AS v"); err != nil {
+		t.Fatal(err)
+	}
+	var v int
+	if err = db.SQLDB().QueryRowContext(ctx, "SELECT v FROM scratch").Scan(&v); err != nil || v != 5 {
+		t.Fatalf("temp table across calls: v=%d err=%v", v, err)
+	}
+}
+
+func TestReadOnlyDatabaseRawConnIsDuckDBConn(t *testing.T) {
+	ctx := context.Background()
+	db, err := NewReadOnlyDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := db.SQLDB().Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Raw(func(raw any) error {
+		if _, ok := raw.(*duckdb.Conn); !ok {
+			return fmt.Errorf("raw connection is %T, want *duckdb.Conn", raw)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// duckdb-go helpers type-assert *duckdb.Conn and panic on anything else.
+	if _, err = duckdb.GetTableNames(conn, "SELECT 1", true); err != nil {
+		t.Fatal(err)
+	}
+	resultType, err := duckdb.NewTypeInfo(duckdb.TYPE_BIGINT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = duckdb.RegisterScalarUDF(conn, "plus_one", plusOne{resultType: resultType}); err != nil {
+		t.Fatal(err)
+	}
+	if err = conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var got int64
+	if err = db.SQLDB().QueryRowContext(ctx, "SELECT plus_one(41::BIGINT)").Scan(&got); err != nil || got != 42 {
+		t.Fatalf("scalar UDF on read-only database: got=%d err=%v", got, err)
+	}
+}
+
+type plusOne struct{ resultType duckdb.TypeInfo }
+
+func (f plusOne) Config() duckdb.ScalarFuncConfig {
+	return duckdb.ScalarFuncConfig{InputTypeInfos: []duckdb.TypeInfo{f.resultType}, ResultTypeInfo: f.resultType}
+}
+
+func (plusOne) Executor() duckdb.ScalarFuncExecutor {
+	return duckdb.ScalarFuncExecutor{RowExecutor: func(values []driver.Value) (any, error) {
+		return values[0].(int64) + 1, nil
+	}}
+}
+
+func TestReadOnlyDatabaseDSN(t *testing.T) {
+	ctx := context.Background()
 	filePath := filepath.Join(t.TempDir(), "ro.duckdb")
 	rw, err := NewDatabase(filePath)
 	if err != nil {
@@ -158,16 +239,120 @@ func TestReadOnlyDatabaseSessionRecovery(t *testing.T) {
 	if err = rw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	ro, err := NewReadOnlyDatabase(filePath + "?access_mode=read_only")
+	for _, dsn := range []string{filePath, filePath + "?access_mode=read_only", filePath + "?access_mode=READ_ONLY&threads=2"} {
+		t.Run(dsn[len(filePath):], func(t *testing.T) {
+			ro, err := NewReadOnlyDatabase(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ro.Close()
+			var id int
+			if err = ro.SQLDB().QueryRowContext(ctx, "SELECT id FROM items").Scan(&id); err != nil || id != 42 {
+				t.Fatalf("read: id=%d err=%v", id, err)
+			}
+			if _, err = ro.SQLDB().ExecContext(ctx, "INSERT INTO items VALUES (7)"); err == nil {
+				t.Fatal("read-only file accepted a write")
+			}
+			attached := filepath.Join(t.TempDir(), "attached.duckdb")
+			if _, err = ro.SQLDB().ExecContext(ctx, "ATTACH '"+attached+"' AS other"); err == nil {
+				t.Fatal("read-only database attached a writable file")
+			}
+		})
+	}
+	for _, dsn := range []string{filePath + "?access_mode=read_write", filePath + "?access_mode=automatic", "?access_mode=read_write", filePath + "?%zz"} {
+		if ro, err := NewReadOnlyDatabase(dsn); err == nil {
+			_ = ro.Close()
+			t.Errorf("NewReadOnlyDatabase(%q) succeeded, want an error", dsn)
+		}
+	}
+}
+
+func TestReadOnlyDatabaseInMemoryCleansUp(t *testing.T) {
+	for _, dsn := range []string{"", ":memory:", ":memory:?threads=2"} {
+		db, err := NewReadOnlyDatabase(dsn)
+		if err != nil {
+			t.Fatalf("NewReadOnlyDatabase(%q): %v", dsn, err)
+		}
+		var path string
+		if err = db.SQLDB().QueryRow("SELECT path FROM duckdb_databases() WHERE NOT internal").Scan(&path); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = os.Stat(path); err != nil {
+			t.Fatalf("session file %q: %v", path, err)
+		}
+		if err = db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = os.Stat(filepath.Dir(path)); !os.IsNotExist(err) {
+			t.Fatalf("Close left the session directory %q behind: %v", filepath.Dir(path), err)
+		}
+	}
+}
+
+// The fixture was written by DuckDB v1.5.3, the engine before DuckDB 2.
+func TestOpensFileWrittenByDuckDB1(t *testing.T) {
+	ctx := context.Background()
+	open := map[string]func(string) (*Database, error){
+		"NewDatabase":         NewDatabase,
+		"NewReadOnlyDatabase": NewReadOnlyDatabase,
+	}
+	for name, openDB := range open {
+		t.Run(name, func(t *testing.T) {
+			db, err := openDB(copyGzippedFixture(t, "testdata/written-by-duckdb-v1.5.3.duckdb.gz"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var id int
+			var text string
+			if err = db.SQLDB().QueryRowContext(ctx, "SELECT id, name FROM items").Scan(&id, &text); err != nil {
+				t.Fatal(err)
+			}
+			if id != 42 || text != "written by duckdb 1.x" {
+				t.Fatalf("got id=%d name=%q", id, text)
+			}
+		})
+	}
+}
+
+func copyGzippedFixture(t *testing.T, name string) string {
+	t.Helper()
+	f, err := os.Open(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ro.Close()
-	if err = ro.ValidateReadQuery(ctx, "SELECT 1)"); err == nil {
-		t.Fatal("accepted invalid SQL")
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
 	}
-	var id int
-	if err = ro.SQLDB().QueryRowContext(ctx, "SELECT id FROM items").Scan(&id); err != nil || id != 42 {
-		t.Fatalf("file-backed query after parse error: id=%d err=%v", id, err)
+	path := filepath.Join(t.TempDir(), "fixture.duckdb")
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = io.Copy(out, zr); err != nil {
+		t.Fatal(err)
+	}
+	if err = out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestReadOnlyDatabaseOpenFailures(t *testing.T) {
+	dir := t.TempDir()
+	broken := filepath.Join(dir, "broken.duckdb")
+	if err := os.WriteFile(broken, []byte("not a DuckDB database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dsn := range []string{filepath.Join(dir, "missing.duckdb"), broken} {
+		if db, err := NewReadOnlyDatabase(dsn); err == nil {
+			_ = db.Close()
+			t.Errorf("NewReadOnlyDatabase(%q) succeeded, want an error", dsn)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.duckdb")); !os.IsNotExist(err) {
+		t.Errorf("read-only open created the missing file: %v", err)
 	}
 }
