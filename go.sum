@@ -12,8 +12,8 @@ github.com/bits-and-blooms/bitset v1.29.0 h1:xq4g46l2NlweICLMDJ8LiyrZJQJTeC2Q0b3
 github.com/bits-and-blooms/bitset v1.29.0/go.mod h1:7hO7Gc7Pp1vODcmWvKMRA9BNmbv6a/7QIWpPxHddWR8=
 github.com/cockroachdb/cockroach-go/v2 v2.2.0 h1:/5znzg5n373N/3ESjHF5SMLxiW4RKB05Ql//KWfeTFs=
 github.com/cockroachdb/cockroach-go/v2 v2.2.0/go.mod h1:u3MiKYGupPPjkn3ozknpMUpxPaNLTFWAya419/zv6eI=
-github.com/dal-go/dalgo v0.104.4 h1:AGKiczHQhUr1pAL82yGFpG2BjcFTX7Lbr9gECTR0tRM=
-github.com/dal-go/dalgo v0.104.4/go.mod h1:/ZIyaHFcAu70PHXf8QUlHN9e1qHuUCGESUYfvD1xnrE=
+github.com/dal-go/dalgo v0.105.0 h1:wIq3jqODGrZ+Pj6nixBJAfpHVInn7gb2ep9sQ4R02Bg=
+github.com/dal-go/dalgo v0.105.0/go.mod h1:/ZIyaHFcAu70PHXf8QUlHN9e1qHuUCGESUYfvD1xnrE=
 github.com/dal-go/dalgo2sql v0.32.10 h1:hOVQJ07C3Aj98MW3siUnrcp8D68hH8Wm2Rfs4v8qdZQ=
 github.com/dal-go/dalgo2sql v0.32.10/go.mod h1:4vRmOZbDY9zXAdoAfKHjyJLaSR1H+kBIf027p5XUERQ=
 github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a h1:2Nx+YDFp67QSudMeLX/W/G5tWrP1tk5+H7ANR4pdK3E=
