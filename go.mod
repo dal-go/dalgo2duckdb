@@ -3,13 +3,13 @@ module github.com/dal-go/dalgo2duckdb
 go 1.27.0
 
 require (
-	github.com/dal-go/dalgo v0.104.3
-	github.com/dal-go/dalgo2sql v0.32.9
+	github.com/dal-go/dalgo v0.104.4
+	github.com/dal-go/dalgo2sql v0.32.10
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 )
 
 require (
-	github.com/RoaringBitmap/roaring/v2 v2.30.0 // indirect
+	github.com/RoaringBitmap/roaring/v2 v2.32.1 // indirect
 	github.com/apache/arrow-go/v18 v18.5.2 // indirect
 	github.com/bits-and-blooms/bitset v1.29.0 // indirect
 	github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a // indirect
@@ -45,5 +45,5 @@ require (
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
-	modernc.org/sqlite v1.63.0 // indirect
+	modernc.org/sqlite v1.64.0 // indirect
 )
