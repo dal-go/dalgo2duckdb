@@ -3,7 +3,7 @@ module github.com/dal-go/dalgo2duckdb
 go 1.27.0
 
 require (
-	github.com/dal-go/dalgo v0.105.0
+	github.com/dal-go/dalgo v0.105.1
 	github.com/dal-go/dalgo2sql v0.32.11
 	github.com/duckdb/duckdb-go/v2 v2.20001.0
 )
