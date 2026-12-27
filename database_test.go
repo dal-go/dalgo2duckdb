@@ -492,3 +492,51 @@ func TestValidateReadQueryExecutesNothing(t *testing.T) {
 		t.Fatalf("validation executed ATTACH: %v", err)
 	}
 }
+
+func TestTransactionOptionsAndClosedPool(t *testing.T) {
+	db, err := NewDatabase("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := db.SQLDB()
+	t.Cleanup(func() { _ = db.Close() })
+	if got := db.Adapter().Name(); got != "dalgo2duckdb" {
+		t.Errorf("adapter name = %q", got)
+	}
+	ctx := t.Context()
+	if _, err = pool.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelSerializable}); err == nil {
+		t.Fatal("unsupported isolation accepted")
+	}
+	tx, err := pool.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.ExecContext(ctx, "CREATE TABLE writable(id INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.ValidateReadQuery(ctx, "SELECT 1"); err == nil {
+		t.Error("validated against a closed pool")
+	}
+	if err = requireReadOnlyDatabase(pool); err == nil {
+		t.Error("accepted a closed pool")
+	}
+}
+
+func TestUnavailableDatabaseDirectory(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	if db, err := NewDatabase(filepath.Join(missing, "data.duckdb")); err == nil {
+		_ = db.Close()
+		t.Fatal("opened database in missing directory")
+	}
+	setTempDir(t, missing)
+	if db, err := NewReadOnlyDatabase(":memory:"); err == nil {
+		_ = db.Close()
+		t.Fatal("opened session without a temporary directory")
+	}
+}
