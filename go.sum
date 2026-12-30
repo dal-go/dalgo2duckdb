@@ -14,8 +14,8 @@ github.com/cockroachdb/cockroach-go/v2 v2.2.0 h1:/5znzg5n373N/3ESjHF5SMLxiW4RKB0
 github.com/cockroachdb/cockroach-go/v2 v2.2.0/go.mod h1:u3MiKYGupPPjkn3ozknpMUpxPaNLTFWAya419/zv6eI=
 github.com/dal-go/dalgo v0.105.8 h1:GmzcwK4Dnv4q/YG3wTxAMgDvmfLVYEFQZxA1nZRYYI8=
 github.com/dal-go/dalgo v0.105.8/go.mod h1:pFaDcXrEeeRquO+0C2b/UP7gfligFWVoB75GzN7gG94=
-github.com/dal-go/dalgo2sql v0.32.21 h1:Dj1lQoUJ/xfVJ0uSTnnkrTBbrqFw2gq7CpjpUoYOMHc=
-github.com/dal-go/dalgo2sql v0.32.21/go.mod h1:FpTl2cxW+XnCEPuqskeTNoQ90dc4HUOXDvc4TBJPZJ4=
+github.com/dal-go/dalgo2sql v0.32.22 h1:OJrqGEmBrl0RavIMxcztb+jbWyvR6bmzMKB5f5Il3rs=
+github.com/dal-go/dalgo2sql v0.32.22/go.mod h1:RGC+OB43rMVUf8tFUfTYqdqxsfI1XTGA4AbnCUdjWIM=
 github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a h1:2Nx+YDFp67QSudMeLX/W/G5tWrP1tk5+H7ANR4pdK3E=
 github.com/dal-go/record v0.1.6-0.20261201094123-a7001b3b931a/go.mod h1:8yuL/qjLpoIv+SGjw9MHcZFv5VRAq5+4sWCqmpC0iVM=
 github.com/duckdb/duckdb-go-bindings v0.20001.0 h1:6tyMwoNnxsRdL6e+Xs5SruHCbZiZo65SbBDkaT2/1nk=
